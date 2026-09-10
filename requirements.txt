@@ -1,0 +1,13 @@
+flask
+flask-cors
+opencv-python
+tensorflow
+insightface
+onnxruntime-gpu
+pillow
+numpy
+scipy
+pandas
+matplotlib
+imutils
+scikit-learn
