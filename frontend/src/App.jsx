@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
 import { 
   ShieldCheck, 
   AlertOctagon, 
@@ -30,55 +29,66 @@ ChartJS.register(
   ArcElement
 );
 
-const API_BASE_URL = "http://localhost:5000/api";
+const getJson = async (path) => {
+  const answer = await fetch(path);
+  if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+  return answer.json();
+};
+
+const STATUS_COLORS = { 'Proper Mask': '#10b981', 'Improper Mask': '#f59e0b', 'No Mask': '#ef4444' };
 
 const App = () => {
   const [stats, setStats] = useState({ 
     total: 0, 
     violations: 0, 
-    compliance: 100, 
+    compliance: null, 
     hourly_trends: {}, 
     distribution: {} 
   });
   const [logs, setLogs] = useState([]);
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [online, setOnline] = useState(null);
 
-  const fetchDashboardData = async () => {
+  const refresh = async (person) => {
     try {
-      const [statsRes, logsRes] = await Promise.all([
-        axios.get(`${API_BASE_URL}/stats`),
-        axios.get(`${API_BASE_URL}/logs?limit=15`)
+      const [newStats, newLogs] = await Promise.all([
+        getJson('/api/stats'),
+        getJson(`/api/logs?limit=15&person=${encodeURIComponent(person)}`),
       ]);
-      setStats(statsRes.data);
-      setLogs(logsRes.data);
-      setLoading(false);
-    } catch (err) {
-      console.error("Link to Backend is currently down.");
+      setStats(newStats);
+      setLogs(newLogs);
+      setOnline(true);
+    } catch {
+      setOnline(false);
     }
   };
 
+  // Load now and every 3 seconds. The search runs on the server, so it covers all saved results.
   useEffect(() => {
-    fetchDashboardData();
-    const interval = setInterval(fetchDashboardData, 3000); // Polling every 3s
-    return () => clearInterval(interval);
-  }, []);
+    const first = setTimeout(() => refresh(search), 200);
+    const interval = setInterval(() => refresh(search), 3000);
+    return () => { clearTimeout(first); clearInterval(interval); };
+  }, [search]);
+
+  const live = online && stats.camera_connected;
+  const status = online === null ? 'CONNECTING' : !online ? 'SERVER OFFLINE' : live ? 'SYSTEM LIVE' : 'NO CAMERA';
+  const labels = Object.keys(stats.distribution);
 
   const barChartData = {
-    labels: Object.keys(stats.hourly_trends).reverse() || [],
+    labels: Object.keys(stats.hourly_trends),
     datasets: [{
-      label: 'Hourly Violations',
-      data: Object.values(stats.hourly_trends).reverse() || [],
+      label: 'Violations',
+      data: Object.values(stats.hourly_trends),
       backgroundColor: '#6366f1',
       borderRadius: 8,
     }]
   };
 
   const pieChartData = {
-    labels: Object.keys(stats.distribution) || [],
+    labels: labels,
     datasets: [{
-      data: Object.values(stats.distribution) || [],
-      backgroundColor: ['#10b981', '#f59e0b', '#ef4444'],
+      data: Object.values(stats.distribution),
+      backgroundColor: labels.map((label) => STATUS_COLORS[label]),
       borderWidth: 0,
     }]
   };
@@ -94,11 +104,11 @@ const App = () => {
       <header className="dashboard-header">
         <div className="header-title">
           <h1>Smart Safety AI</h1>
-          <p style={{ color: '#94a3b8', marginTop: '0.5rem' }}>Enterprise Safety Compliance System</p>
+          <p style={{ color: '#94a3b8', marginTop: '0.5rem' }}>Face mask checks from your camera</p>
         </div>
         <div className="stat-card" style={{ padding: '0.8rem 1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <div className="pulse-icon"></div>
-          <span style={{ fontWeight: 600 }}>SYSTEM LIVE</span>
+          {live && <div className="pulse-icon"></div>}
+          <span role="status" style={{ fontWeight: 600 }}>{status}</span>
         </div>
       </header>
 
@@ -109,7 +119,7 @@ const App = () => {
             <Users size={20} />
           </div>
           <h2 style={{ fontSize: '2.5rem', margin: '1rem 0 0.5rem 0' }}>{stats.total}</h2>
-          <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Across all cameras</span>
+          <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Since the first start</span>
         </div>
         <div className="stat-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#ef4444' }}>
@@ -117,16 +127,16 @@ const App = () => {
             <AlertOctagon size={20} />
           </div>
           <h2 style={{ fontSize: '2.5rem', margin: '1rem 0 0.5rem 0', color: '#f87171' }}>{stats.violations}</h2>
-          <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Requires immediate attention</span>
+          <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Improper or no mask</span>
         </div>
         <div className="stat-card" style={{ borderBottom: `4px solid ${stats.compliance > 90 ? '#10b981' : '#f59e0b'}` }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#10b981' }}>
             <span>COMPLIANCE RATE</span>
             <ShieldCheck size={20} />
           </div>
-          <h2 style={{ fontSize: '2.5rem', margin: '1rem 0 0.5rem 0', color: '#34d399' }}>{stats.compliance}%</h2>
+          <h2 style={{ fontSize: '2.5rem', margin: '1rem 0 0.5rem 0', color: '#34d399' }}>{stats.compliance === null ? '—' : `${stats.compliance}%`}</h2>
           <div style={{ width: '100%', height: '8px', background: '#334155', borderRadius: '4px', marginTop: '1rem' }}>
-            <div style={{ width: `${stats.compliance}%`, height: '100%', background: '#10b981', borderRadius: '4px' }}></div>
+            <div style={{ width: `${stats.compliance ?? 0}%`, height: '100%', background: '#10b981', borderRadius: '4px' }}></div>
           </div>
         </div>
       </div>
@@ -134,13 +144,12 @@ const App = () => {
       <div className="main-content">
         <div className="video-container">
           <div style={{ position: 'absolute', top: '1.5rem', left: '1.5rem', zIndex: 10, background: 'rgba(0,0,0,0.6)', padding: '0.5rem 1rem', borderRadius: '0.75rem', backdropFilter: 'blur(5px)' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 700, letterSpacing: '1px' }}>MAIN_HALL_CAM_01</span>
+            <span style={{ fontSize: '0.8rem', fontWeight: 700, letterSpacing: '1px' }}>LIVE CAMERA</span>
           </div>
           <img 
-            src="http://localhost:5000/video_feed" 
+            src="/video_feed" 
             className="video-stream" 
             alt="Safety Feed"
-            onError={(e) => { e.target.src = 'https://via.placeholder.com/1280x720?text=Awaiting+Camera+Signal...'; }}
           />
         </div>
 
@@ -152,7 +161,7 @@ const App = () => {
             </div>
           </div>
           <div className="chart-card">
-            <h4 style={{ marginBottom: '1rem', color: '#94a3b8' }}>Violation Trends</h4>
+            <h4 style={{ marginBottom: '1rem', color: '#94a3b8' }}>Violations by hour today</h4>
             <div style={{ height: '200px' }}>
               <Bar data={barChartData} options={{ maintainAspectRatio: false, scales: { y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' } } } }} />
             </div>
@@ -169,13 +178,15 @@ const App = () => {
           <div style={{ display: 'flex', gap: '1rem' }}>
              <input 
                 type="text" 
-                placeholder="Search by name..." 
+                placeholder="Search by name..."
+                aria-label="Search by name" 
                 className="search-input"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
               <button 
-                onClick={fetchDashboardData}
+                onClick={() => refresh(search)}
+                aria-label="Refresh"
                 style={{ background: '#1e293b', border: '1px solid #334155', color: 'white', padding: '0.75rem', borderRadius: '1rem', cursor: 'pointer' }}>
                 <RefreshCw size={20} />
               </button>
@@ -192,7 +203,7 @@ const App = () => {
             </tr>
           </thead>
           <tbody>
-            {logs.filter(l => l.name.toLowerCase().includes(search.toLowerCase())).map((log) => (
+            {logs.map((log) => (
               <tr key={log.id}>
                 <td style={{ fontWeight: 600 }}>{log.name}</td>
                 <td>
@@ -211,6 +222,7 @@ const App = () => {
                 <td style={{ color: '#94a3b8', fontSize: '0.85rem' }}>{log.timestamp}</td>
               </tr>
             ))}
+            {logs.length === 0 && <tr><td colSpan={4}>No results yet.</td></tr>}
           </tbody>
         </table>
       </section>

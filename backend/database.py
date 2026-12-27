@@ -1,96 +1,41 @@
+"""Saves results in SQLite. Times are local time."""
 import sqlite3
+from contextlib import closing
 from datetime import datetime
-import os
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "compliance.db")
 
-def init_db():
-    """Initializes the SQLite database and creates the logs table if it doesn't exist."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            mask_status TEXT NOT NULL,
-            confidence REAL NOT NULL,
-            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    conn.commit()
-    conn.close()
+class LogBook:
+    def __init__(self, path):
+        self.path = str(path)
+        with closing(self._open()) as conn, conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mask_status TEXT NOT NULL,
+                confidence REAL NOT NULL, timestamp TEXT NOT NULL)""")
 
-def insert_log(name, mask_status, confidence):
-    """Inserts a new compliance detection log into the database."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cursor.execute('''
-        INSERT INTO logs (name, mask_status, confidence, timestamp)
-        VALUES (?, ?, ?, ?)
-    ''', (name, mask_status, confidence, timestamp))
-    conn.commit()
-    conn.close()
+    def _open(self):
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
 
-def get_logs(limit=100, person=None):
-    """Retrieves logs from the database with optional filtering."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    query = "SELECT * FROM logs"
-    params = []
-    
-    if person:
-        query += " WHERE name LIKE ?"
-        params.append(f"%{person}%")
-    
-    query += " ORDER BY timestamp DESC LIMIT ?"
-    params.append(limit)
-    
-    cursor.execute(query, params)
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
+    def add(self, name, mask_status, confidence, when=None):
+        with closing(self._open()) as conn, conn:
+            conn.execute("INSERT INTO logs (name, mask_status, confidence, timestamp) VALUES (?, ?, ?, ?)",
+                         (name, mask_status, round(confidence, 4), f"{when or datetime.now():%Y-%m-%d %H:%M:%S}"))
 
-def get_stats():
-    """Returns total detections, violations count, and compliance percentage."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Total detections
-    cursor.execute("SELECT COUNT(*) FROM logs")
-    total = cursor.fetchone()[0]
-    
-    # Violations (anything not 'Proper Mask')
-    cursor.execute("SELECT COUNT(*) FROM logs WHERE mask_status != 'Proper Mask'")
-    violations = cursor.fetchone()[0]
-    
-    # Hourly violations (e.g., for bar chart)
-    cursor.execute("""
-        SELECT strftime('%H:00', timestamp) as hour, COUNT(*) 
-        FROM logs 
-        WHERE mask_status != 'Proper Mask'
-        GROUP BY hour
-        ORDER BY hour DESC
-        LIMIT 24
-    """)
-    hourly_violations = cursor.fetchall()
-    
-    # Mask status distribution (e.g., for pie chart)
-    cursor.execute("SELECT mask_status, COUNT(*) FROM logs GROUP BY mask_status")
-    distribution = cursor.fetchall()
-    
-    conn.close()
-    
-    compliance_pct = round(((total - violations) / total * 100), 2) if total > 0 else 100
-    
-    return {
-        "total": total,
-        "violations": violations,
-        "compliance": compliance_pct,
-        "hourly_trends": dict(hourly_violations),
-        "distribution": dict(distribution)
-    }
+    def latest(self, limit=100, person=""):
+        # instr() looks for the plain text, so % and _ in a search have no special meaning.
+        with closing(self._open()) as conn:
+            rows = conn.execute("SELECT * FROM logs WHERE instr(lower(name), lower(?)) OR ? = '' "
+                                "ORDER BY id DESC LIMIT ?", (person, person, limit)).fetchall()
+        return [dict(row) for row in rows]
 
-if __name__ == "__main__":
-    init_db()
-    print("Database initialized.")
+    def stats(self):
+        with closing(self._open()) as conn:
+            by_status = dict(conn.execute("SELECT mask_status, COUNT(*) FROM logs GROUP BY mask_status").fetchall())
+            by_hour = dict(conn.execute(
+                "SELECT strftime('%H:00', timestamp) AS hour, COUNT(*) FROM logs WHERE mask_status != 'Proper Mask' "
+                "AND timestamp >= ? GROUP BY hour ORDER BY hour", (f"{datetime.now():%Y-%m-%d}",)).fetchall())
+        total = sum(by_status.values())
+        proper = by_status.get("Proper Mask", 0)
+        return {"total": total, "violations": total - proper, "distribution": by_status, "hourly_trends": by_hour,
+                "compliance": round(100 * proper / total, 1) if total else None}
